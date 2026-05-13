@@ -1,0 +1,89 @@
+# Local development stack for canton-ping-template.
+#
+#   docker compose up --build
+#
+# Brings up a single-node Canton 3.4 participant (with the JSON Ledger API on
+# :7575 and JWT auth in HS256-unsafe mode), uploads the canton-ping DAR, then
+# starts the backend on :8080 wired to the sandbox with a static dev token.
+#
+# Tear down with `docker compose down -v` (the -v drops the DAR build cache).
+
+services:
+  # ---------------------------------------------------------------------------
+  # canton-sandbox — single-node Canton 3.4 participant with JSON API.
+  # ---------------------------------------------------------------------------
+  canton-sandbox:
+    build:
+      context: ./docker/canton-sandbox
+    image: canton-ping-template/canton-sandbox:dev
+    ports:
+      - "7575:7575"      # JSON Ledger API
+      - "6865:6865"      # gRPC Ledger API (handy for daml repl, optional)
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:7575/livez"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # dar-builder — one-shot: compile daml/ → .daml/dist/canton-ping-1.0.0.dar.
+  # Shares the daml SDK image with the sandbox; output goes to the dars volume.
+  # ---------------------------------------------------------------------------
+  dar-builder:
+    build:
+      context: ./docker/canton-sandbox
+    image: canton-ping-template/canton-sandbox:dev
+    working_dir: /work
+    command: ["daml", "build", "--output", "/dars/canton-ping.dar"]
+    volumes:
+      - ./daml.yaml:/work/daml.yaml:ro
+      - ./daml:/work/daml:ro
+      - dars:/dars
+
+  # ---------------------------------------------------------------------------
+  # dar-uploader — one-shot: POST the DAR to the sandbox once it's healthy.
+  # ---------------------------------------------------------------------------
+  dar-uploader:
+    image: curlimages/curl:8.10.1
+    depends_on:
+      canton-sandbox:
+        condition: service_healthy
+      dar-builder:
+        condition: service_completed_successfully
+    volumes:
+      - dars:/dars:ro
+      - ./docker/canton-sandbox/dev-token.txt:/dev-token.txt:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        TOKEN=$$(cat /dev-token.txt | tr -d '\n') &&
+        curl -fsS -X POST http://canton-sandbox:7575/v2/dars
+          --data-binary @/dars/canton-ping.dar
+          -H "Authorization: Bearer $$TOKEN"
+          -H "Content-Type: application/octet-stream" &&
+        echo "DAR uploaded."
+
+  # ---------------------------------------------------------------------------
+  # canton-ping-backend — the app itself, built from this repo's Dockerfile.
+  # ---------------------------------------------------------------------------
+  canton-ping-backend:
+    build:
+      context: .
+    image: canton-ping-template/canton-ping-backend:dev
+    ports:
+      - "8080:8080"
+    environment:
+      LEDGER_API_URL: "http://canton-sandbox:7575"
+      APPLICATION_ID: "canton-ping"
+      PORT: "8080"
+    env_file:
+      # Inject the dev token from a file so it doesn't end up baked into the image.
+      - ./docker/canton-sandbox/dev-token.env
+    depends_on:
+      dar-uploader:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  dars:

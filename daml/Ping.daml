@@ -1,0 +1,18 @@
+module Ping where
+
+template Ping
+  with
+    initiator : Party
+    responder : Party
+    count     : Int
+  where
+    signatory initiator
+    observer  responder
+    ensure count >= 0
+
+    choice Pong : ContractId Ping
+      controller responder
+      do create this with
+           initiator = responder
+           responder = initiator
+           count     = count + 1
