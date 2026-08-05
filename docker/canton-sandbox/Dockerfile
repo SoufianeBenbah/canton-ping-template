@@ -7,7 +7,7 @@
 # JWT auth runs in HS256-unsafe mode with the secret `canton-ping-dev-secret`.
 # The matching dev token lives in ./dev-token.txt — never use it anywhere real.
 
-FROM eclipse-temurin:17-jre-jammy
+FROM eclipse-temurin:22-jre-jammy
 
 ARG DAML_VERSION=3.4.11
 ARG TARGETARCH=amd64
